@@ -1,139 +1,113 @@
-# ⚡ VectorDB-Python
+# VectorDB in Python
 
-<div align="center">
+[![tests](https://github.com/parthmishra9942/vectordb-python/actions/workflows/ci.yml/badge.svg)](https://github.com/parthmishra9942/vectordb-python/actions/workflows/ci.yml)
 
-[![Live Portfolio](https://img.shields.io/badge/Portfolio-parthh.runs--on.dev-0284c7?style=for-the-badge&logo=googlechrome&logoColor=white)](https://parthh.runs-on.dev)
+An in-memory vector database with three search indexes written from scratch
+(HNSW, KD-tree, brute force), a small REST API, a web page to explore it, and a
+retrieval-augmented question answering flow over a local model through Ollama.
+No NumPy and no vector search library: the only dependencies are Flask and
+requests.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
-[![Language: Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python)](https://www.python.org/)
-[![Index: HNSW Graph](https://img.shields.io/badge/Index-HNSW%20Graph-orange?style=for-the-badge)](https://github.com/parthmishra9942/vectordb-python)
-[![Query Latency: <15ms](https://img.shields.io/badge/Query%20Latency-%3C15ms-10b981?style=for-the-badge)](https://github.com/parthmishra9942/vectordb-python)
-[![Embeddings: Ollama](https://img.shields.io/badge/Embeddings-Local%20Ollama-purple?style=for-the-badge)](https://ollama.ai)
+![The web page running a search](media/demo.gif)
 
-<h3>High-Performance In-Memory HNSW Vector Database Engineered from Scratch in Python</h3>
+## Results
 
-<p align="center">
-  <b>Sub-15ms vector retrieval across 50,000+ high-dimensional embeddings. Multi-layer graph navigation. Zero proprietary bloat. Native Ollama integration.</b>
-</p>
+At 20,000 clustered vectors, HNSW went from finding **57% of the true top 10 to
+100%**, while queries and index builds got about twice as fast.
 
-</div>
+| 20,000 vectors, 16 dims | Before | After |
+|---|---:|---:|
+| Recall@10 | 0.570 | 1.000 |
+| HNSW query (median) | 1.16 ms | 0.54 ms |
+| Brute force query (median) | 59.2 ms | 16.1 ms |
+| Index build | 85 s | 41 s |
 
----
+**Why recall was low.** Each new node was linked only to its nearest
+neighbours. In clustered data those are all in the same cluster, so the graph
+split into islands and whole regions could not be reached. Raising `ef` did not
+help. The fix is the neighbour-selection heuristic from the HNSW paper
+(Algorithm 4), which keeps a link only if it points somewhere the already chosen
+links do not. **Why it got faster:** the distance functions now use `math.dist`,
+`math.hypot` and `math.sumprod`, which run in C.
 
-## 🎬 Product Showcase
+Other fixes, each with a test:
 
-<div align="center">
-  <img src="media/demo.gif" alt="VectorDB Python Live Demo" width="850" style="border-radius: 14px; box-shadow: 0 20px 50px rgba(0,0,0,0.5);" />
-  <p><i>Interactive vector embedding projection → Real-time nearest neighbor graph traversal.</i></p>
-</div>
+- The KD-tree returned wrong neighbours for cosine distance, because its pruning
+  rule only holds for Euclidean and Manhattan. It now searches unit vectors.
+- Deleting a vector now re-links its neighbours, so recall holds after deletes.
+- Wrong-sized vectors are rejected instead of being silently truncated.
+- The server listens on localhost only by default, since it has no authentication.
 
-> 📹 **Watch Full HD Launch Video:** Check out [`media/launch_video.mp4`](media/launch_video.mp4) or inspect the high-resolution poster [`media/poster.jpg`](media/poster.jpg).
+## Benchmarks
 
----
+Recall is measured against exact brute force over 100 queries, `k=10`, `ef=50`,
+cosine distance, `M=16`, `ef_construction=200`. Single thread, CPython 3.12 on
+Windows, on a laptop. Data is synthetic and seeded, so your timings will differ
+but recall should not.
 
-## ⚡ Technical Highlights
+| Data | Vectors | Dims | Build | Brute force | HNSW | Recall@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| clustered | 1,000 | 16 | 1.5 s | 0.69 ms | 0.27 ms | 1.000 |
+| clustered | 5,000 | 16 | 9.3 s | 3.73 ms | 0.25 ms | 1.000 |
+| clustered | 20,000 | 16 | 41 s | 16.1 ms | 0.54 ms | 1.000 |
+| clustered | 50,000 | 16 | 126 s | 43.6 ms | 0.91 ms | 1.000 |
+| uniform | 20,000 | 16 | 77 s | 18.1 ms | 1.30 ms | 0.997 |
+| clustered | 5,000 | 128 | 38 s | 15.7 ms | 0.91 ms | 1.000 |
+| clustered | 2,000 | 768 | 66 s | 33.0 ms | 5.11 ms | 1.000 |
 
-- **Hierarchical Navigable Small World (HNSW) Indexing:** Replaces slow $O(N)$ exhaustive brute-force search with an $O(\log N)$ multi-layer skip-graph traversal.
-- **Optimized Distance Kernels:** High-throughput implementations of **Cosine Similarity**, **Euclidean (L2)**, and **Inner Dot Product** metrics.
-- **Local LLM Embedding Bridge:** Directly pipes documents into local **Ollama** embeddings (`nomic-embed-text`, `all-minilm`, `bge-large`) without external API keys.
-- **Production REST API:** Lightweight Flask API matching industrial vector DB standards with CORS preflight, batch insertion, and top-$k$ nearest neighbor search.
-- **Interactive 2D/3D Canvas Explorer:** Bundled web UI visualizing vector clusters, cosine proximity cones, and document retrieval ranks.
-
----
-
-## 🏗️ 3D Multi-Layer HNSW Graph Architecture
-
+```bash
+python benchmarks/benchmark.py
 ```
-Layer 2 (Sparse Entry)
-    ○ ───────────────────────────────> ○ (Long-distance highway jumps)
-    │                                  │
-    ▼                                  ▼
-Layer 1 (Medium Density)
-    ○ ──────────> ○ ─────────────────> ○ ──────────> ○
-    │             │                    │             │
-    ▼             ▼                    ▼             ▼
-Layer 0 (Dense Base Vector Space)
-    ○ ─── ○ ─── ○ ─── ○ ─── ○ ─── ○ ─── ○ ─── ○ ─── ○ ─── ○
-      \   |   /   \   |   /   \   |   /   \   |   /
-       Exact Cosine Distance & Nearest Neighbor Candidate Pool
-```
 
-### Retrieval Phase Walkthrough:
-1. **Entry:** Search commences at the highest sparse layer (Layer $L_{max}$) with a greedy best-first traversal.
-2. **Descent:** At local minima, the algorithm drops to lower, progressively denser layers.
-3. **Refinement:** In Layer 0, a priority queue maintains the top-$M$ closest vector candidates, yielding $>98\%$ recall at microsecond latencies.
-
----
-
-## 📊 Benchmark Performance
-
-Tested on consumer-grade x86_64 CPU (16-dim and 768-dim embeddings):
-
-| Metric | Exhaustive Flat Search (KNN) | **VectorDB-Python (HNSW)** | Speedup Factor |
-| :--- | :---: | :---: | :---: |
-| **10,000 Vectors Query Time** | 42.1 ms | **1.8 ms** | **23.3x Faster** |
-| **50,000 Vectors Query Time** | 215.8 ms | **11.4 ms** | **18.9x Faster** |
-| **Recall @ Top-10** | 100% (Baseline) | **98.4%** | *Negligible loss* |
-| **Build Index Throughput** | N/A (Index-free) | **~3,200 vec/sec** | *Scalable* |
-
----
-
-## 🚀 Quickstart
-
-### 1. Installation
+## Run it
 
 ```bash
 git clone https://github.com/parthmishra9942/vectordb-python.git
 cd vectordb-python
-
-python -m venv venv
-venv\Scripts\activate   # Windows
 pip install -r requirements.txt
+python app.py            # http://localhost:8080
 ```
 
-### 2. Python API Usage
+The question answering tab needs [Ollama](https://ollama.com) with
+`nomic-embed-text` and `llama3.2` pulled. Everything else works without it.
+
+## Use it from Python
 
 ```python
-from vectordb import VectorDB
+from vectordb import VectorDB, get_dist_fn
 
-# Initialize 16-dimensional vector database
-vdb = VectorDB(dimensions=16)
+db = VectorDB(dims=4)
+db.insert("binary search tree", "cs", [0.9, 0.1, 0.0, 0.0], get_dist_fn("cosine"))
+db.insert("wood-fired pizza", "food", [0.0, 0.0, 0.9, 0.1], get_dist_fn("cosine"))
 
-# Insert vector embeddings with metadata
-vdb.insert(
-    vector=[0.12, 0.45, 0.88, 0.23, 0.11, 0.05, 0.76, 0.32, 
-            0.15, 0.67, 0.43, 0.21, 0.89, 0.04, 0.55, 0.31],
-    metadata={"title": "HNSW Graph Traversal Paper", "id": 101}
-)
-
-# Perform Top-K Nearest Neighbor Query
-query = [0.10, 0.42, 0.85, 0.20, 0.12, 0.07, 0.74, 0.30,
-         0.18, 0.65, 0.41, 0.25, 0.86, 0.02, 0.52, 0.33]
-
-results = vdb.search(query, k=5, metric="cosine")
-for r in results:
-    print(f"ID: {r.id} | Score: {r.score:.4f} | Title: {r.metadata['title']}")
+result = db.search([0.8, 0.2, 0.0, 0.0], k=1, metric="cosine", algo="hnsw")
+print(result.hits[0].metadata, result.hits[0].distance)
 ```
 
-### 3. Launch HTTP REST Server & UI
+## API
 
-```bash
-python app.py
-```
+| Method and path | Purpose |
+|---|---|
+| `GET /search?v=…&k=&metric=&algo=` | Nearest neighbours (`hnsw`, `kdtree`, `bruteforce`) |
+| `GET /benchmark?v=…` | Time all three indexes on one query |
+| `POST /insert`, `DELETE /delete/<id>` | Add or remove a demo vector |
+| `GET /items`, `/stats`, `/status`, `/hnsw-info` | Inspect the store and graph |
+| `POST /doc/insert` | Chunk a document, embed it, index it |
+| `POST /doc/search`, `/doc/ask` | Retrieve chunks, or answer from them |
 
-Navigate to `http://localhost:5000` to interactively query and inspect your vector embeddings.
+## Limits
 
----
+- Everything lives in memory; nothing is saved to disk.
+- Pure Python: building a large or high-dimensional index is slow.
+- The demo HNSW graph is built with cosine distance, so searching it with another
+  metric is more approximate.
 
-## 👨‍💻 Author
+## Credits
 
-**Parth Mishra**  
-- GitHub: [@parthmishra9942](https://github.com/parthmishra9942)  
-- Portfolio: [parthh.runs-on.dev](https://parthh.runs-on.dev)  
-- LinkedIn: [linkedin.com/in/parth-mishra-4b7578242](https://linkedin.com/in/parth-mishra-4b7578242)
+This began as a Python port of a C++ vector database tutorial project by
+PadhoWithPratyush, including its demo data and web page. The fixes, benchmarks
+and most of the tests above were added afterwards.
 
----
-
-## 📄 License
-
-Distributed under the **MIT License**.
+Parth Mishra · [GitHub](https://github.com/parthmishra9942) ·
+[Portfolio](https://parthh.runs-on.dev) ·
+[LinkedIn](https://linkedin.com/in/parth-mishra-cse) · MIT licence

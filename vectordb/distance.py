@@ -8,26 +8,30 @@ dividing by zero).
 """
 
 import math
+import operator
 from typing import Callable, Sequence
 
 DistFn = Callable[[Sequence[float], Sequence[float]], float]
 
+# math.sumprod (3.12+) and math.dist/hypot run in C, which matters because
+# almost all index time is spent inside these functions.
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(map(operator.mul, a, b)))
+
 
 def euclidean(a: Sequence[float], b: Sequence[float]) -> float:
-    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+    return math.dist(a, b)
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = sum(x * x for x in a)
-    nb = sum(y * y for y in b)
-    if na < 1e-9 or nb < 1e-9:
+    na = math.hypot(*a)
+    nb = math.hypot(*b)
+    if na * na < 1e-9 or nb * nb < 1e-9:
         return 1.0
-    return 1.0 - dot / (math.sqrt(na) * math.sqrt(nb))
+    return 1.0 - _dot(a, b) / (na * nb)
 
 
 def manhattan(a: Sequence[float], b: Sequence[float]) -> float:
-    return sum(abs(x - y) for x, y in zip(a, b))
+    return sum(map(abs, map(operator.sub, a, b)))
 
 
 def get_dist_fn(metric: str) -> DistFn:

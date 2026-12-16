@@ -16,10 +16,11 @@ here -- there's nothing to leak.
 """
 
 import heapq
+import math
 from typing import List, Optional, Tuple
 
 from .types import VectorItem
-from .distance import DistFn
+from .distance import DistFn, cosine, euclidean
 
 
 class _KDNode:
@@ -35,9 +36,20 @@ class KDTree:
     def __init__(self, dims: int):
         self.dims = dims
         self.root: Optional[_KDNode] = None
+        # Cosine distance has no per-axis lower bound, so pruning on the raw
+        # vectors gives wrong answers. A second tree over unit vectors fixes
+        # that: there, cosine distance == euclidean_distance ** 2 / 2.
+        self._unit_root: Optional[_KDNode] = None
+        self._zero_ids: List[int] = []
 
     def insert(self, item: VectorItem):
         self.root = self._ins(self.root, item, 0)
+        norm = math.hypot(*item.emb)
+        if norm * norm < 1e-9:
+            self._zero_ids.append(item.id)
+            return
+        unit = VectorItem(item.id, item.metadata, item.category, [x / norm for x in item.emb])
+        self._unit_root = self._ins(self._unit_root, unit, 0)
 
     def _ins(self, node: Optional[_KDNode], item: VectorItem, depth: int) -> _KDNode:
         if node is None:
@@ -53,10 +65,25 @@ class KDTree:
         # Max-heap of (-distance, id), simulating the original's
         # std::priority_queue<pair<float,int>> (max at top).
         heap: List[Tuple[float, int]] = []
-        self._knn(self.root, q, k, 0, dist, heap)
-        results = [(-neg_d, i) for neg_d, i in heap]
+        if dist is not cosine:
+            self._knn(self.root, q, k, 0, dist, heap)
+            return sorted(((-neg_d, i) for neg_d, i in heap), key=lambda r: r[0])
+
+        norm = math.hypot(*q)
+        if norm * norm < 1e-9:  # every item is at distance 1.0 from a zero query
+            ids, stack = list(self._zero_ids), [self._unit_root]
+            while stack:
+                node = stack.pop()
+                if node:
+                    ids.append(node.item.id)
+                    stack += [node.left, node.right]
+            return [(1.0, i) for i in sorted(ids)[:k]]
+
+        self._knn(self._unit_root, [x / norm for x in q], k, 0, euclidean, heap)
+        results = [(neg_d * neg_d / 2, i) for neg_d, i in heap]
+        results += [(1.0, i) for i in self._zero_ids]
         results.sort(key=lambda r: r[0])
-        return results
+        return results[:k]
 
     def _knn(self, node: Optional[_KDNode], q: List[float], k: int, depth: int,
               dist: DistFn, heap: List[Tuple[float, int]]):
@@ -81,6 +108,7 @@ class KDTree:
             self._knn(farther, q, k, depth + 1, dist, heap)
 
     def rebuild(self, items: List[VectorItem]):
-        self.root = None
+        self.root = self._unit_root = None
+        self._zero_ids = []
         for item in items:
             self.insert(item)

@@ -1,8 +1,7 @@
 """
 HNSW — Hierarchical Navigable Small World graph index.
 
-This is the same algorithm used by production vector databases like
-Pinecone, Weaviate, Chroma, and Milvus: a multilayer graph where each
+This is the index family many vector databases use: a multilayer graph where each
 layer is progressively sparser. Search starts at the top (sparse) layer
 and greedily descends, "zooming in" until it reaches layer 0, giving
 roughly O(log N) search instead of brute force's O(N).
@@ -25,7 +24,7 @@ import heapq
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .types import VectorItem
 from .distance import DistFn
@@ -101,11 +100,33 @@ class HNSW:
         result.sort(key=lambda r: r[0])
         return result
 
-    @staticmethod
-    def _select_neighbors(cands: List[Tuple[float, int]], max_m: int) -> List[int]:
-        # cands is already sorted ascending by _search_layer, so this is
-        # just "take the nearest max_m" -- matches selectNbrs() exactly.
-        return [cid for _, cid in cands[:max_m]]
+    def _select_neighbors(self, cands: List[Tuple[float, int]], max_m: int,
+                          dist: DistFn) -> List[int]:
+        """Pick up to max_m diverse neighbors (Algorithm 4 in Malkov &
+        Yashunin, with keepPrunedConnections).
+
+        `cands` is sorted ascending by distance to the node being linked. A
+        candidate is kept only if it is closer to that node than to every
+        neighbor already chosen. Taking just the nearest max_m instead links
+        points of one cluster only to each other, which splits the graph and
+        makes whole regions unreachable.
+        """
+        chosen: List[int] = []
+        skipped: List[int] = []
+        for d, cid in cands:
+            if len(chosen) >= max_m:
+                break
+            emb = self.G[cid].item.emb
+            if all(dist(emb, self.G[s].item.emb) > d for s in chosen):
+                chosen.append(cid)
+            else:
+                skipped.append(cid)
+        return chosen + skipped[:max_m - len(chosen)]
+
+    def _shrink(self, node_id: int, layer: int, ids: List[int], dist: DistFn) -> List[int]:
+        base = self.G[node_id].item.emb
+        scored = sorted((dist(base, self.G[c].item.emb), c) for c in ids if c in self.G)
+        return self._select_neighbors(scored, self.M0 if layer == 0 else self.M, dist)
 
     def insert(self, item: VectorItem, dist: DistFn):
         item_id = item.id
@@ -127,28 +148,20 @@ class HNSW:
                 if w:
                     ep = w[0][1]
 
-        # From min(topLayer, level) down to 0: find neighbors at this
-        # layer, connect bidirectionally, and prune over-full neighbor
-        # lists back down to max_m by keeping only the closest.
+        # From min(topLayer, level) down to 0: choose neighbors, connect
+        # both directions, and re-select any neighbor list that overflows.
         for lc in range(min(self.top_layer, level), -1, -1):
-            w = self._search_layer(item.emb, ep, self.ef_build, lc, dist)
-            max_m = self.M0 if lc == 0 else self.M
-            selected = self._select_neighbors(w, max_m)
-            self.G[item_id].nbrs[lc] = selected
+            w = [c for c in self._search_layer(item.emb, ep, self.ef_build, lc, dist)
+                 if c[1] != item_id]
+            selected = self._select_neighbors(w, self.M, dist)
+            self.G[item_id].nbrs[lc] = list(selected)
 
+            max_m = self.M0 if lc == 0 else self.M
             for nid in selected:
-                if nid not in self.G:
-                    continue
-                neighbor_node = self.G[nid]
-                if len(neighbor_node.nbrs) <= lc:
-                    neighbor_node.nbrs.extend([] for _ in range(lc + 1 - len(neighbor_node.nbrs)))
-                conn = neighbor_node.nbrs[lc]
+                conn = self.G[nid].nbrs[lc]
                 conn.append(item_id)
                 if len(conn) > max_m:
-                    scored = [(dist(neighbor_node.item.emb, self.G[c].item.emb), c)
-                              for c in conn if c in self.G]
-                    scored.sort(key=lambda r: r[0])
-                    neighbor_node.nbrs[lc] = [c for _, c in scored[:max_m]]
+                    self.G[nid].nbrs[lc] = self._shrink(nid, lc, conn, dist)
 
             if w:
                 ep = w[0][1]
@@ -171,22 +184,29 @@ class HNSW:
         w = self._search_layer(q, ep, max(ef, k), 0, dist)
         return w[:k]
 
-    def remove(self, item_id: int):
-        if item_id not in self.G:
+    def remove(self, item_id: int, dist: Optional[DistFn] = None):
+        """Delete a node. With `dist`, every node that pointed at it is
+        re-linked using the deleted node's neighbors, so no hole is left."""
+        removed = self.G.pop(item_id, None)
+        if removed is None:
             return
-        for node in self.G.values():
-            for layer_neighbors in node.nbrs:
-                if item_id in layer_neighbors:
-                    layer_neighbors.remove(item_id)
+        for node_id, node in self.G.items():
+            for lc, conn in enumerate(node.nbrs):
+                if item_id not in conn:
+                    continue
+                conn.remove(item_id)
+                if dist is None or lc >= len(removed.nbrs):
+                    continue
+                pool = set(conn) | set(removed.nbrs[lc])
+                pool.discard(node_id)
+                node.nbrs[lc] = self._shrink(node_id, lc, list(pool), dist)
 
         if self.entry_pt == item_id:
-            self.entry_pt = -1
-            for other_id in self.G:
-                if other_id != item_id:
-                    self.entry_pt = other_id
-                    break
-
-        del self.G[item_id]
+            if not self.G:
+                self.entry_pt, self.top_layer = -1, -1
+            else:
+                self.entry_pt = max(self.G, key=lambda i: self.G[i].max_layer)
+                self.top_layer = self.G[self.entry_pt].max_layer
 
     def get_info(self) -> dict:
         """Graph structure snapshot for the visualizer UI (nodes/edges per

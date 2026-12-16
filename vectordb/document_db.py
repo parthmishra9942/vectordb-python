@@ -37,6 +37,8 @@ class DocumentDB:
         with self._lock:
             if self._dims == 0:
                 self._dims = len(emb)
+            elif len(emb) != self._dims:
+                raise ValueError(f"expected a {self._dims}-dimensional embedding, got {len(emb)}")
             item = DocItem(id=self._next_id, title=title, text=text, emb=emb)
             self._next_id += 1
             self._store[item.id] = item
@@ -66,7 +68,7 @@ class DocumentDB:
             if item_id not in self._store:
                 return False
             del self._store[item_id]
-            self._hnsw.remove(item_id)
+            self._hnsw.remove(item_id, cosine)
             self._bf.remove(item_id)
             return True
 

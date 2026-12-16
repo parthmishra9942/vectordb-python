@@ -55,8 +55,14 @@ class VectorDB:
         self._hnsw = HNSW(m=16, ef_build=200)
         self._lock = threading.Lock()
         self._next_id = 1
+        self._dist: DistFn = get_dist_fn("cosine")  # metric the HNSW graph is built with
+
+    def _check_dims(self, vec: List[float]) -> None:
+        if len(vec) != self.dims:
+            raise ValueError(f"expected a {self.dims}-dimensional vector, got {len(vec)}")
 
     def insert(self, metadata: str, category: str, emb: List[float], dist: DistFn) -> int:
+        self._check_dims(emb)
         with self._lock:
             item = VectorItem(id=self._next_id, metadata=metadata, category=category, emb=emb)
             self._next_id += 1
@@ -64,6 +70,7 @@ class VectorDB:
             self._bf.insert(item)
             self._kdt.insert(item)
             self._hnsw.insert(item, dist)
+            self._dist = dist
             return item.id
 
     def remove(self, item_id: int) -> bool:
@@ -72,11 +79,12 @@ class VectorDB:
                 return False
             del self._store[item_id]
             self._bf.remove(item_id)
-            self._hnsw.remove(item_id)
+            self._hnsw.remove(item_id, self._dist)
             self._kdt.rebuild(list(self._store.values()))
             return True
 
     def search(self, q: List[float], k: int, metric: str, algo: str) -> SearchResult:
+        self._check_dims(q)
         with self._lock:
             dfn = get_dist_fn(metric)
             t0 = time.perf_counter()

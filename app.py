@@ -65,6 +65,13 @@ def _parse_vec_param(raw: str) -> list[float]:
     return out
 
 
+def _parse_k(raw, default: int) -> int:
+    try:
+        return max(1, min(int(raw), 100))
+    except (TypeError, ValueError):
+        return default
+
+
 # ── DEMO VECTOR ENDPOINTS ────────────────────────────────────────────────
 
 @app.route("/search", methods=["GET"])
@@ -73,10 +80,7 @@ def search():
     if len(q) != DIMS:
         return jsonify({"error": f"need {DIMS}D vector"})
 
-    try:
-        k = int(request.args.get("k", 5))
-    except ValueError:
-        k = 5
+    k = _parse_k(request.args.get("k"), 5)
     metric = request.args.get("metric") or "cosine"
     algo = request.args.get("algo") or "hnsw"
 
@@ -99,7 +103,8 @@ def insert():
     meta = body.get("metadata", "")
     cat = body.get("category", "")
     emb = body.get("embedding", [])
-    if not meta or len(emb) != DIMS:
+    if (not meta or not isinstance(emb, list) or len(emb) != DIMS
+            or not all(isinstance(x, (int, float)) for x in emb)):
         return jsonify({"error": "invalid body"})
 
     item_id = db.insert(meta, cat, emb, get_dist_fn("cosine"))
@@ -126,10 +131,7 @@ def benchmark():
     if len(q) != DIMS:
         return jsonify({"error": f"need {DIMS}D vector"})
 
-    try:
-        k = int(request.args.get("k", 5))
-    except ValueError:
-        k = 5
+    k = _parse_k(request.args.get("k"), 5)
     metric = request.args.get("metric") or "cosine"
 
     b = db.benchmark(q, k, metric)
@@ -194,7 +196,7 @@ def doc_list():
 def doc_search():
     body = request.get_json(silent=True) or {}
     question = body.get("question", "")
-    k = int(body.get("k", 3))
+    k = _parse_k(body.get("k"), 3)
     if not question:
         return jsonify({"error": "need question"})
 
@@ -212,7 +214,7 @@ def doc_search():
 def doc_ask():
     body = request.get_json(silent=True) or {}
     question = body.get("question", "")
-    k = int(body.get("k", 3))
+    k = _parse_k(body.get("k"), 3)
     if not question:
         return jsonify({"error": "need question"})
 
@@ -289,4 +291,6 @@ if __name__ == "__main__":
     if ollama_up:
         print(f"  embed model: {ollama.embed_model}  gen model: {ollama.gen_model}")
 
-    app.run(host="0.0.0.0", port=8080, threaded=True)
+    # Local only by default: there is no authentication. Set HOST=0.0.0.0 to
+    # expose it on your network.
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=8080, threaded=True)
