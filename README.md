@@ -102,12 +102,6 @@ print(result.hits[0].metadata, result.hits[0].distance)
 - The demo HNSW graph is built with cosine distance, so searching it with another
   metric is more approximate.
 
-## Credits
-
-This began as a Python port of a C++ vector database tutorial project by
-PadhoWithPratyush, including its demo data and web page. The fixes, benchmarks
-and most of the tests above were added afterwards.
-
 Parth Mishra · [GitHub](https://github.com/parthmishra9942) ·
 [Portfolio](https://parthh.runs-on.dev) ·
 [LinkedIn](https://linkedin.com/in/parth-mishra-cse) · MIT licence
